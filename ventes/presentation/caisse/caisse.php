@@ -49,7 +49,7 @@ include BASE_PATH . '/common/Header.php'; include BASE_PATH . '/common/Menu.php'
            data-code="<?= htmlspecialchars($p['code_produit']) ?>"
            data-stock="<?= $stock ?>"
            onclick="ajouterAuPanier(this)"
-           <?= $stock<=0 ? 'style="opacity:0.4;pointer-events:none;" title='Rupture de stock'' : '' ?>>
+           <?= $stock<=0 ? 'style="opacity:0.4;pointer-events:none;" title="Rupture de stock"' : '' ?>>
         <div class="prod-name"><?= htmlspecialchars($p['nom_produit']) ?></div>
         <div class="prod-price"><?= number_format((float)$p['prix_vente'],0,',',' ') ?> <?= DEVISE ?></div>
         <div class="prod-stock"><?= $stock<=0?'Rupture':$stock.' en stock' ?></div>

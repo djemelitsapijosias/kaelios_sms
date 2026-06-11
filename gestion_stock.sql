@@ -128,6 +128,7 @@ CREATE TABLE tb_utilisateur (
     login           VARCHAR(50)  NOT NULL UNIQUE,
     mot_de_passe    VARCHAR(255) NOT NULL,
     actif           BOOLEAN      NOT NULL DEFAULT TRUE,
+    telephone       VARCHAR(20),
     derniere_connexion TIMESTAMP,
     date_creation   TIMESTAMP    NOT NULL DEFAULT NOW(),
     date_modification TIMESTAMP
@@ -208,11 +209,23 @@ CREATE TABLE tb_facture_fournisseur (
     montant_ht        NUMERIC(15,2) NOT NULL DEFAULT 0,
     montant_tva       NUMERIC(15,2) NOT NULL DEFAULT 0,
     montant_ttc       NUMERIC(15,2) NOT NULL DEFAULT 0,
+    montant_paye      NUMERIC(15,2) NOT NULL DEFAULT 0,
     statut_paiement   VARCHAR(20)  NOT NULL DEFAULT 'impayée'
                       CHECK (statut_paiement IN ('impayée','partielle','payée')),
     notes             TEXT,
     date_creation     TIMESTAMP    NOT NULL DEFAULT NOW(),
     date_modification TIMESTAMP
+);
+
+CREATE TABLE tb_paiement_fournisseur (
+    id_paiement_fourn   SERIAL PRIMARY KEY,
+    id_facture_fourn    INT NOT NULL REFERENCES tb_facture_fournisseur(id_facture_fourn),
+    id_utilisateur      INT NOT NULL REFERENCES tb_utilisateur(id_utilisateur),
+    montant             NUMERIC(15,2) NOT NULL CHECK (montant > 0),
+    mode_paiement       VARCHAR(50)  NOT NULL DEFAULT 'espèces',
+    reference           VARCHAR(100),
+    notes               TEXT,
+    date_paiement       TIMESTAMP    NOT NULL DEFAULT NOW()
 );
 
 
@@ -221,18 +234,18 @@ CREATE TABLE tb_facture_fournisseur (
 -- =============================================================
 
 CREATE TABLE tb_client (
-    id_client         SERIAL PRIMARY KEY,
-    id_categorie_client INT        REFERENCES tb_categorie_client(id_categorie_client),
-    code_client       VARCHAR(20)  NOT NULL UNIQUE,
-    nom_client        VARCHAR(150) NOT NULL,
-    adresse           TEXT,
-    telephone         VARCHAR(20),
-    email             VARCHAR(150),
-    contact           VARCHAR(100),
-    limite_credit     NUMERIC(15,2) NOT NULL DEFAULT 0,
-    actif             BOOLEAN      NOT NULL DEFAULT TRUE,
-    date_creation     TIMESTAMP    NOT NULL DEFAULT NOW(),
-    date_modification TIMESTAMP
+    id_client           SERIAL PRIMARY KEY,
+    id_categorie_client INT          REFERENCES tb_categorie_client(id_categorie_client),
+    code_client         VARCHAR(20)  NOT NULL UNIQUE,
+    nom_client          VARCHAR(150) NOT NULL,
+    adresse             TEXT,
+    telephone           VARCHAR(20),
+    email               VARCHAR(150),
+    contact             VARCHAR(100),
+    limite_credit       NUMERIC(15,2) NOT NULL DEFAULT 0,
+    actif               BOOLEAN      NOT NULL DEFAULT TRUE,
+    date_creation       TIMESTAMP    NOT NULL DEFAULT NOW(),
+    date_modification   TIMESTAMP
 );
 
 CREATE TABLE tb_commande_vente (
@@ -376,7 +389,8 @@ CREATE INDEX idx_journal_date         ON tb_journal_xml(date_operation);
 -- 7. FONCTIONS UTILITAIRES
 -- =============================================================
 
--- Générer un numéro unique avec préfixe + date + séquence
+CREATE SEQUENCE IF NOT EXISTS seq_numero_doc START 1;
+
 CREATE OR REPLACE FUNCTION fn_generer_numero(prefixe VARCHAR)
 RETURNS VARCHAR AS $$
 DECLARE
@@ -387,9 +401,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE SEQUENCE IF NOT EXISTS seq_numero_doc START 1;
-
--- Calculer le montant total d'une commande achat
 CREATE OR REPLACE FUNCTION fn_calcul_total_commande_achat(p_id INT)
 RETURNS NUMERIC AS $$
 DECLARE
@@ -402,7 +413,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- Calculer le montant total d'une commande vente
 CREATE OR REPLACE FUNCTION fn_calcul_total_commande_vente(p_id INT)
 RETURNS NUMERIC AS $$
 DECLARE
@@ -415,7 +425,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- Vérifier le stock disponible
 CREATE OR REPLACE FUNCTION fn_stock_disponible(p_id_produit INT, p_id_depot INT)
 RETURNS INT AS $$
 DECLARE
@@ -433,7 +442,6 @@ $$ LANGUAGE plpgsql;
 -- 8. PROCÉDURES STOCKÉES
 -- =============================================================
 
--- Enregistrer une réception et mettre à jour le stock
 CREATE OR REPLACE PROCEDURE proc_enregistrer_reception(
     p_id_commande_achat INT,
     p_id_utilisateur    INT,
@@ -451,13 +459,11 @@ BEGIN
     VALUES (p_id_commande_achat, p_id_utilisateur, p_id_depot, v_numero, p_notes)
     RETURNING id_reception INTO v_id_recep;
 
-    -- Copier les lignes commande vers lignes réception
     INSERT INTO tb_ligne_reception(id_reception, id_produit, quantite_recue)
     SELECT v_id_recep, id_produit, quantite_commandee
     FROM tb_ligne_commande_achat
     WHERE id_commande_achat = p_id_commande_achat;
 
-    -- Mettre à jour le statut commande
     UPDATE tb_commande_achat SET statut = 'reçue', date_modification = NOW()
     WHERE id_commande_achat = p_id_commande_achat;
 
@@ -465,7 +471,6 @@ BEGIN
 END;
 $$;
 
--- Enregistrer une vente complète
 CREATE OR REPLACE PROCEDURE proc_enregistrer_vente(
     p_id_commande_vente INT,
     p_id_utilisateur    INT,
@@ -479,7 +484,6 @@ DECLARE
     v_ligne     RECORD;
     v_stock     INT;
 BEGIN
-    -- Vérifier le stock pour chaque ligne
     FOR v_ligne IN
         SELECT id_produit, quantite FROM tb_ligne_commande_vente
         WHERE id_commande_vente = p_id_commande_vente
@@ -497,13 +501,11 @@ BEGIN
     VALUES (p_id_commande_vente, p_id_utilisateur, p_id_depot, v_numero, p_notes)
     RETURNING id_livraison INTO v_id_livr;
 
-    -- Copier lignes commande vers lignes livraison
     INSERT INTO tb_ligne_livraison(id_livraison, id_produit, quantite_livree)
     SELECT v_id_livr, id_produit, quantite
     FROM tb_ligne_commande_vente
     WHERE id_commande_vente = p_id_commande_vente;
 
-    -- Mettre à jour le statut commande
     UPDATE tb_commande_vente SET statut = 'livrée', date_modification = NOW()
     WHERE id_commande_vente = p_id_commande_vente;
 
@@ -511,7 +513,6 @@ BEGIN
 END;
 $$;
 
--- Enregistrer un paiement client et mettre à jour statut facture
 CREATE OR REPLACE PROCEDURE proc_enregistrer_paiement(
     p_id_facture    INT,
     p_id_utilisateur INT,
@@ -537,7 +538,6 @@ BEGIN
     INSERT INTO tb_paiement(id_facture_client, id_utilisateur, montant, mode_paiement, reference, notes)
     VALUES (p_id_facture, p_id_utilisateur, p_montant, p_mode, p_reference, p_notes);
 
-    -- Mettre à jour statut paiement facture
     IF (v_deja_paye + p_montant) >= v_ttc THEN
         UPDATE tb_facture_client SET statut_paiement = 'payée', date_modification = NOW()
         WHERE id_facture_client = p_id_facture;
@@ -550,7 +550,6 @@ BEGIN
 END;
 $$;
 
--- Valider un retour et remettre en stock
 CREATE OR REPLACE PROCEDURE proc_valider_retour(
     p_id_retour     INT,
     p_id_utilisateur INT
@@ -585,7 +584,6 @@ $$;
 -- 9. FONCTIONS TRIGGER
 -- =============================================================
 
--- 9.1 Mise à jour stock après réception (entrée)
 CREATE OR REPLACE FUNCTION fn_tg_maj_stock_entree()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -610,7 +608,6 @@ CREATE TRIGGER tg_maj_stock_entree
 AFTER INSERT ON tb_ligne_reception
 FOR EACH ROW EXECUTE FUNCTION fn_tg_maj_stock_entree();
 
--- 9.2 Mise à jour stock après livraison (sortie)
 CREATE OR REPLACE FUNCTION fn_tg_maj_stock_sortie()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -627,7 +624,6 @@ CREATE TRIGGER tg_maj_stock_sortie
 AFTER INSERT ON tb_ligne_livraison
 FOR EACH ROW EXECUTE FUNCTION fn_tg_maj_stock_sortie();
 
--- 9.3 Calcul automatique montant_ligne commande achat
 CREATE OR REPLACE FUNCTION fn_tg_calcul_montant_achat()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -640,7 +636,6 @@ CREATE TRIGGER tg_calcul_montant_achat
 BEFORE INSERT OR UPDATE ON tb_ligne_commande_achat
 FOR EACH ROW EXECUTE FUNCTION fn_tg_calcul_montant_achat();
 
--- 9.4 Calcul automatique montant_ligne commande vente
 CREATE OR REPLACE FUNCTION fn_tg_calcul_montant_vente()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -653,7 +648,6 @@ CREATE TRIGGER tg_calcul_montant_vente
 BEFORE INSERT OR UPDATE ON tb_ligne_commande_vente
 FOR EACH ROW EXECUTE FUNCTION fn_tg_calcul_montant_vente();
 
--- 9.5 Mise à jour total commande achat
 CREATE OR REPLACE FUNCTION fn_tg_total_commande_achat()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -671,7 +665,6 @@ CREATE TRIGGER tg_total_commande_achat
 AFTER INSERT OR UPDATE OR DELETE ON tb_ligne_commande_achat
 FOR EACH ROW EXECUTE FUNCTION fn_tg_total_commande_achat();
 
--- 9.6 Mise à jour total commande vente
 CREATE OR REPLACE FUNCTION fn_tg_total_commande_vente()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -689,7 +682,6 @@ CREATE TRIGGER tg_total_commande_vente
 AFTER INSERT OR UPDATE OR DELETE ON tb_ligne_commande_vente
 FOR EACH ROW EXECUTE FUNCTION fn_tg_total_commande_vente();
 
--- 9.7 Journal automatique des modifications (UPDATE)
 CREATE OR REPLACE FUNCTION fn_tg_journal_update()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -700,13 +692,11 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- 9.8 Journal automatique des suppressions (DELETE)
 CREATE OR REPLACE FUNCTION fn_tg_journal_delete()
 RETURNS TRIGGER AS $$
 DECLARE
     v_id INT;
 BEGIN
-    -- Récupérer l'id dynamiquement selon la table
     EXECUTE format('SELECT ($1).%I', 'id_' || REPLACE(TG_TABLE_NAME, 'tb_', ''))
     INTO v_id USING OLD;
 
@@ -716,7 +706,6 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- Appliquer les triggers de journal sur les tables principales
 CREATE TRIGGER tg_journal_update_produit
 AFTER UPDATE ON tb_produit
 FOR EACH ROW EXECUTE FUNCTION fn_tg_journal_update();
@@ -745,7 +734,6 @@ CREATE TRIGGER tg_journal_delete_commande_vente
 BEFORE DELETE ON tb_commande_vente
 FOR EACH ROW EXECUTE FUNCTION fn_tg_journal_delete();
 
--- 9.9 Alerte stock minimum
 CREATE OR REPLACE FUNCTION fn_tg_alerte_stock_min()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -769,29 +757,29 @@ FOR EACH ROW EXECUTE FUNCTION fn_tg_alerte_stock_min();
 -- 10. VUES
 -- =============================================================
 
--- Vue stock complet avec infos produit et dépôt
 CREATE OR REPLACE VIEW v_stock_complet AS
 SELECT
     s.id_stock,
+    p.id_produit,
     p.code_produit,
     p.nom_produit,
     p.unite_mesure,
     p.stock_min,
     p.stock_max,
+    d.id_depot,
     d.nom_depot,
     s.quantite,
     CASE
-        WHEN s.quantite <= 0 THEN 'rupture'
-        WHEN s.quantite < p.stock_min THEN 'critique'
+        WHEN s.quantite <= 0            THEN 'rupture'
+        WHEN s.quantite < p.stock_min   THEN 'critique'
         WHEN s.quantite <= p.stock_min * 1.5 THEN 'faible'
         ELSE 'normal'
     END AS etat_stock,
     s.date_maj
 FROM tb_stock s
 JOIN tb_produit p ON s.id_produit = p.id_produit
-JOIN tb_depot d ON s.id_depot = d.id_depot;
+JOIN tb_depot d   ON s.id_depot   = d.id_depot;
 
--- Vue commandes achat avec fournisseur
 CREATE OR REPLACE VIEW v_commandes_achat AS
 SELECT
     ca.id_commande_achat,
@@ -804,10 +792,9 @@ SELECT
     ca.montant_total,
     ca.notes
 FROM tb_commande_achat ca
-JOIN tb_fournisseur f ON ca.id_fournisseur = f.id_fournisseur
-JOIN tb_utilisateur u ON ca.id_utilisateur = u.id_utilisateur;
+JOIN tb_fournisseur f ON ca.id_fournisseur  = f.id_fournisseur
+JOIN tb_utilisateur u ON ca.id_utilisateur  = u.id_utilisateur;
 
--- Vue commandes vente avec client
 CREATE OR REPLACE VIEW v_commandes_vente AS
 SELECT
     cv.id_commande_vente,
@@ -821,10 +808,9 @@ SELECT
     cv.remise,
     cv.notes
 FROM tb_commande_vente cv
-JOIN tb_client c ON cv.id_client = c.id_client
+JOIN tb_client c      ON cv.id_client      = c.id_client
 JOIN tb_utilisateur u ON cv.id_utilisateur = u.id_utilisateur;
 
--- Vue factures clients impayées
 CREATE OR REPLACE VIEW v_factures_impayees AS
 SELECT
     fc.id_facture_client,
@@ -833,15 +819,17 @@ SELECT
     fc.date_facture,
     fc.date_echeance,
     fc.montant_ttc,
-    COALESCE((SELECT SUM(p.montant) FROM tb_paiement p WHERE p.id_facture_client = fc.id_facture_client), 0) AS montant_paye,
-    fc.montant_ttc - COALESCE((SELECT SUM(p.montant) FROM tb_paiement p WHERE p.id_facture_client = fc.id_facture_client), 0) AS restant_du,
+    COALESCE((SELECT SUM(p.montant) FROM tb_paiement p
+              WHERE p.id_facture_client = fc.id_facture_client), 0) AS montant_paye,
+    fc.montant_ttc - COALESCE((SELECT SUM(p.montant) FROM tb_paiement p
+              WHERE p.id_facture_client = fc.id_facture_client), 0) AS restant_du,
     fc.statut_paiement,
-    CASE WHEN fc.date_echeance < CURRENT_DATE AND fc.statut_paiement != 'payée' THEN TRUE ELSE FALSE END AS en_retard
+    CASE WHEN fc.date_echeance < CURRENT_DATE
+              AND fc.statut_paiement != 'payée' THEN TRUE ELSE FALSE END AS en_retard
 FROM tb_facture_client fc
 JOIN tb_client c ON fc.id_client = c.id_client
 WHERE fc.statut_paiement != 'payée';
 
--- Vue utilisateurs avec rôle et groupe
 CREATE OR REPLACE VIEW v_utilisateurs AS
 SELECT
     u.id_utilisateur,
@@ -850,14 +838,15 @@ SELECT
     u.email,
     u.login,
     r.nom_role,
+    r.code_role,
     g.nom_groupe,
+    g.code_groupe,
     u.actif,
     u.derniere_connexion
 FROM tb_utilisateur u
-JOIN tb_role r ON u.id_role = r.id_role
+JOIN tb_role  r ON u.id_role  = r.id_role
 JOIN tb_groupe g ON u.id_groupe = g.id_groupe;
 
--- Vue journal des opérations
 CREATE OR REPLACE VIEW v_journal AS
 SELECT
     j.id_journal,
@@ -876,43 +865,40 @@ ORDER BY j.date_operation DESC;
 -- 11. DONNÉES INITIALES
 -- =============================================================
 
--- Groupes
 INSERT INTO tb_groupe(code_groupe, nom_groupe, description) VALUES
-('ADMIN',          'Administrateurs',       'Accès complet au système'),
-('APPRO',          'Approvisionnement',     'Gestion des achats et fournisseurs'),
-('VENTES',         'Ventes',                'Gestion des ventes et clients'),
-('STRUCTURE',      'Structure Globale',     'Gestion des produits et stocks'),
-('CONSULTATION',   'Consultation',          'Accès lecture seule');
+('ADMIN',        'Administrateurs',   'Accès complet au système'),
+('APPRO',        'Approvisionnement', 'Gestion des achats et fournisseurs'),
+('VENTES',       'Ventes',            'Gestion des ventes et clients'),
+('STRUCTURE',    'Structure Globale', 'Gestion des produits et stocks'),
+('CONSULTATION', 'Consultation',      'Accès lecture seule');
 
--- Rôles
 INSERT INTO tb_role(code_role, nom_role, description) VALUES
-('SUPERADMIN',     'Super Administrateur',  'Tous les droits'),
-('ADMIN',          'Administrateur',        'Administration du système'),
-('AGENT_APPRO',    'Agent Approvisionnement','Gestion approvisionnement'),
-('AGENT_VENTE',    'Agent de Vente',        'Gestion des ventes'),
-('GESTIONNAIRE',   'Gestionnaire Stock',    'Gestion des stocks'),
-('CONSULTANT',     'Consultant',            'Lecture seule');
+('SUPERADMIN',  'Super Administrateur',   'Tous les droits'),
+('ADMIN',       'Administrateur',         'Administration du système'),
+('AGENT_APPRO', 'Agent Approvisionnement','Gestion approvisionnement'),
+('AGENT_VENTE', 'Agent de Vente',         'Gestion des ventes'),
+('GESTIONNAIRE','Gestionnaire Stock',     'Gestion des stocks'),
+('CONSULTANT',  'Consultant',             'Lecture seule');
 
--- Permissions
 INSERT INTO tb_permission(code_permission, nom_permission, module) VALUES
-('APPRO_LIRE',     'Lire approvisionnement',  'approvisionnement'),
-('APPRO_ECRIRE',   'Écrire approvisionnement','approvisionnement'),
-('APPRO_SUPPRIMER','Supprimer approvisionnement','approvisionnement'),
-('VENTE_LIRE',     'Lire ventes',             'ventes'),
-('VENTE_ECRIRE',   'Écrire ventes',           'ventes'),
-('VENTE_SUPPRIMER','Supprimer ventes',        'ventes'),
-('STOCK_LIRE',     'Lire stock',              'structure'),
-('STOCK_ECRIRE',   'Écrire stock',            'structure'),
-('STOCK_SUPPRIMER','Supprimer stock',         'structure'),
-('USER_LIRE',      'Lire utilisateurs',       'utilisateurs'),
-('USER_ECRIRE',    'Écrire utilisateurs',     'utilisateurs'),
-('USER_SUPPRIMER', 'Supprimer utilisateurs',  'utilisateurs');
+('APPRO_LIRE',      'Lire approvisionnement',        'approvisionnement'),
+('APPRO_ECRIRE',    'Écrire approvisionnement',      'approvisionnement'),
+('APPRO_SUPPRIMER', 'Supprimer approvisionnement',   'approvisionnement'),
+('VENTE_LIRE',      'Lire ventes',                   'ventes'),
+('VENTE_ECRIRE',    'Écrire ventes',                 'ventes'),
+('VENTE_SUPPRIMER', 'Supprimer ventes',              'ventes'),
+('STOCK_LIRE',      'Lire stock',                    'structure'),
+('STOCK_ECRIRE',    'Écrire stock',                  'structure'),
+('STOCK_SUPPRIMER', 'Supprimer stock',               'structure'),
+('USER_LIRE',       'Lire utilisateurs',             'utilisateurs'),
+('USER_ECRIRE',     'Écrire utilisateurs',           'utilisateurs'),
+('USER_SUPPRIMER',  'Supprimer utilisateurs',        'utilisateurs');
 
--- Dépôt principal
 INSERT INTO tb_depot(code_depot, nom_depot, adresse) VALUES
 ('DEP-PRINCIPAL', 'Dépôt Principal', 'Siège social');
 
--- Utilisateur administrateur par défaut (mot de passe: Admin1234!)
+-- Utilisateur administrateur par défaut
+-- Login : admin  |  Mot de passe : Admin1234!
 INSERT INTO tb_utilisateur(id_groupe, id_role, nom, prenom, email, login, mot_de_passe)
 VALUES (
     (SELECT id_groupe FROM tb_groupe WHERE code_groupe = 'ADMIN'),
@@ -922,70 +908,3 @@ VALUES (
     'admin',
     crypt('Admin1234!', gen_salt('bf'))
 );
--- ═══════════════════════════════════════════════════════════════════════════
--- TABLES SUPPLÉMENTAIRES (Kaelios SMS v2)
--- ═══════════════════════════════════════════════════════════════════════════
-
--- Paiements fournisseurs (nouveau)
-CREATE TABLE IF NOT EXISTS tb_paiement_fournisseur (
-    id_paiement_fourn   SERIAL PRIMARY KEY,
-    id_facture_fourn    INT NOT NULL REFERENCES tb_facture_fournisseur(id_facture_fourn),
-    id_utilisateur      INT NOT NULL REFERENCES tb_utilisateur(id_utilisateur),
-    montant             NUMERIC(15,2) NOT NULL,
-    mode_paiement       VARCHAR(50) NOT NULL DEFAULT 'espèces',
-    reference           VARCHAR(100),
-    notes               TEXT,
-    date_paiement       TIMESTAMP DEFAULT NOW()
-);
-
--- Paiements clients
--- CREATE TABLE IF NOT EXISTS tb_paiement_client (
---     id_paiement_client  SERIAL PRIMARY KEY,
---     id_facture_client   INT NOT NULL REFERENCES tb_facture_client(id_facture_client),
---     id_utilisateur      INT NOT NULL REFERENCES tb_utilisateur(id_utilisateur),
---     montant             NUMERIC(15,2) NOT NULL,
---     mode_paiement       VARCHAR(50) NOT NULL DEFAULT 'espèces',
---     reference           VARCHAR(100),
---     notes               TEXT,
---     date_paiement       TIMESTAMP DEFAULT NOW()
--- );
-
--- Ajouter colonnes manquantes si elles n'existent pas
-ALTER TABLE tb_facture_fournisseur ADD COLUMN IF NOT EXISTS montant_paye NUMERIC(15,2) DEFAULT 0;
-ALTER TABLE tb_facture_fournisseur ADD COLUMN IF NOT EXISTS statut_paiement VARCHAR(20) DEFAULT 'impayée';
-ALTER TABLE tb_facture_client ADD COLUMN IF NOT EXISTS statut_paiement VARCHAR(20) DEFAULT 'impayée';
-ALTER TABLE tb_utilisateur ADD COLUMN IF NOT EXISTS derniere_connexion TIMESTAMP;
-ALTER TABLE tb_utilisateur ADD COLUMN IF NOT EXISTS telephone VARCHAR(20);
-
--- Catégorie client
-CREATE TABLE IF NOT EXISTS tb_categorie_client (
-    id_categorie_client SERIAL PRIMARY KEY,
-    nom_categorie       VARCHAR(100) NOT NULL,
-    description         TEXT,
-    remise_defaut       NUMERIC(5,2) DEFAULT 0,
-    date_creation       TIMESTAMP DEFAULT NOW()
-);
-
--- Ajouter colonne id_categorie_client dans tb_client si manquante
-ALTER TABLE tb_client ADD COLUMN IF NOT EXISTS id_categorie_client INT REFERENCES tb_categorie_client(id_categorie_client);
-
--- Données initiales : superadmin par défaut (password: Admin2024!)
-INSERT INTO tb_utilisateur (nom, prenom, login, mot_de_passe, actif)
-VALUES ('Admin', 'Super', 'admin', '$2y$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', true)
-ON CONFLICT (login) DO NOTHING;
-
--- Permission records
-INSERT INTO tb_permission (code_permission, nom_permission) VALUES
-  ('APPRO_LIRE','Approvisionnement: Lire'),('APPRO_ECRIRE','Approvisionnement: Écrire'),('APPRO_SUPPRIMER','Approvisionnement: Supprimer'),
-  ('VENTE_LIRE','Ventes: Lire'),('VENTE_ECRIRE','Ventes: Écrire'),('VENTE_SUPPRIMER','Ventes: Supprimer'),
-  ('STOCK_LIRE','Stock: Lire'),('STOCK_ECRIRE','Stock: Écrire'),('STOCK_SUPPRIMER','Stock: Supprimer')
-ON CONFLICT (code_permission) DO NOTHING;
-
--- Rôle SUPERADMIN par défaut
-INSERT INTO tb_role (code_role, nom_role, description)
-VALUES ('SUPERADMIN','Super Administrateur','Accès total à toutes les fonctionnalités')
-ON CONFLICT (code_role) DO NOTHING;
-
--- Associer le superadmin au rôle
-UPDATE tb_utilisateur u SET id_role = r.id_role
-FROM tb_role r WHERE r.code_role='SUPERADMIN' AND u.login='admin' AND u.id_role IS NULL;

@@ -14,7 +14,8 @@ class Stock extends Database {
             FROM tb_stock s
             JOIN tb_produit p ON s.id_produit=p.id_produit
             JOIN tb_depot d ON s.id_depot=d.id_depot
-            LEFT JOIN tb_famille f ON p.id_famille=f.id_famille
+            LEFT JOIN tb_categorie_produit c ON p.id_categorie=c.id_categorie
+            LEFT JOIN tb_famille_produit f ON c.id_famille=f.id_famille
             ORDER BY p.nom_produit, d.nom_depot
         ");
         return $res ? $this->fetchTous($res) : [];
@@ -46,7 +47,8 @@ class Stock extends Database {
             FROM tb_stock s
             JOIN tb_produit p ON s.id_produit=p.id_produit
             JOIN tb_depot d ON s.id_depot=d.id_depot
-            LEFT JOIN tb_famille f ON p.id_famille=f.id_famille
+            LEFT JOIN tb_categorie_produit c ON p.id_categorie=c.id_categorie
+            LEFT JOIN tb_famille_produit f ON c.id_famille=f.id_famille
             WHERE s.id_depot=\$1
             ORDER BY p.nom_produit
         ", [$idDepot]);
@@ -95,9 +97,5 @@ class Stock extends Database {
             ", [$idProduit, $idDepot, $quantite]);
         }
         return $res !== false;
-    }
-
-    public function executer2(string $sql, array $params = []): mixed {
-        return $this->executer($sql, $params);
     }
 }
